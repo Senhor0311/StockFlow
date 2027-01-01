@@ -1,0 +1,90 @@
+@using static StockFlow.Bridge
+<h1>Send stock</h1>
+@if (error != "") { <p class="notice" role="alert">@error</p> }
+@if (!review)
+{
+<section class="panel fields">
+    <label>Slip number<input @bind="number" maxlength="100" placeholder="As written on paper" /></label>
+    <label>Sent at (UTC+2)<input type="datetime-local" @bind="when" /></label>
+    <label>From<select @bind="fromId"><option value="@Guid.Empty">Choose source</option>
+        @foreach (var p in Places.Where(p => p.Permitted)) { <option value="@p.Id">@Place(p)</option> }</select></label>
+    <label>To<select @bind="toId"><option value="@Guid.Empty">Choose destination</option>
+        @foreach (var p in Places) { <option value="@p.Id">@Place(p)</option> }</select></label>
+</section>
+<section class="panel"><Picker Api="Api" Selected="Add" /></section>
+}
+else
+{
+    <section class="panel"><h2>Review slip @number</h2><p>@when.ToString("dd MMM yyyy HH:mm") UTC+2 · Confirm only stock you pulled.</p></section>
+}
+<h2>Items (@rows.Count)</h2>
+@foreach (var r in rows)
+{
+    <section class="panel" @key="r">
+        <div class="line">
+            <div><strong>@r.Product.Code</strong> @r.Product.Description
+                <small>@Label(r.From ?? fromId) → @Label(r.To ?? toId)</small></div>
+            @if (review) { <b>@r.Amount @r.Unit</b> }
+            else
+            {
+                <label>Quantity<input inputmode="decimal" @bind="r.Amount" /></label>
+                <label>Unit<input @bind="r.Unit" readonly="@(r.Product.Unit != "")" placeholder="From paper" /></label>
+                <button class="quiet" @onclick="() => rows.Remove(r)">Remove</button>
+            }
+        </div>
+        @if (!review)
+        {
+            <details><summary>Change route for this item</summary><div class="fields">
+                <label>From<select @bind="r.From"><option value="">Slip default</option>
+                    @foreach (var p in Places.Where(p => p.Permitted)) { <option value="@p.Id">@Place(p)</option> }</select></label>
+                <label>To<select @bind="r.To"><option value="">Slip default</option>
+                    @foreach (var p in Places) { <option value="@p.Id">@Place(p)</option> }</select></label>
+            </div></details>
+        }
+    </section>
+}
+@if (review)
+{
+    <button class="quiet" @onclick="() => review = false">Edit slip</button>
+    <button @onclick="Confirm">Confirm send</button>
+}
+else { <button disabled="@(rows.Count == 0)" @onclick="Review">Review slip</button> }
+@code {
+    [Parameter, EditorRequired] public Bridge Api { get; set; } = default!;
+    [Parameter] public PlaceView[] Places { get; set; } = [];
+    [Parameter] public EventCallback<Pending> Submit { get; set; }
+    private sealed class Draft(Item product)
+    {
+        public Item Product = product;
+        public string Amount = "", Unit = product.Unit;
+        public Guid? From, To;
+    }
+    private readonly List<Draft> rows = [];
+    private string number = "", error = "";
+    private Guid fromId, toId;
+    private DateTime when = DateTime.UtcNow.AddHours(2);
+    private bool review;
+    private SendInput? ready;
+    private string Label(Guid id) => Places.FirstOrDefault(p => p.Id == id) is { } place ? Place(place) : "Choose";
+    private void Add(Item item) => rows.Add(new(item));
+    private void Review()
+    {
+        error = "";
+        try
+        {
+            var items = rows.Select(r => new SendRow(r.Product.Code, r.Unit, r.From ?? fromId, r.To ?? toId, Parse(r.Amount))).ToArray();
+            if (string.IsNullOrWhiteSpace(number) || items.Length == 0) throw new StockProblem("Enter a slip number and add an item.");
+            foreach (var r in items)
+            {
+                if (r.Quantity is not > 0 || string.IsNullOrWhiteSpace(r.Unit) || r.FromId == r.ToId || r.FromId == Guid.Empty || r.ToId == Guid.Empty)
+                    throw new StockProblem($"Check quantity, unit and route for {r.Code}.");
+                if (items.Count(i => i.Code == r.Code && i.FromId == r.FromId && i.ToId == r.ToId) > 1)
+                    throw new StockProblem($"Repeated {r.Code}. Edit the earlier quantity or change the route.");
+            }
+            ready = new(Guid.NewGuid(),number,PaperTime(when),items);
+            review = true;
+        }
+        catch (StockProblem e) { error = e.Message; }
+    }
+    private Task Confirm() => Submit.InvokeAsync(new Pending("send",ready!.RequestId,"/slips",ready));
+}

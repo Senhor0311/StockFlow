@@ -1,0 +1,27 @@
+@page
+@model SignInModel
+@{
+    ViewData["Title"] = "Sign in";
+}
+<section class="panel sign-in">
+    <span class="mode">Local demo · Fictional data</span>
+    <h1>Sign in</h1>
+    <form method="post" class="stack">
+        <label asp-for="Username">Username</label>
+        <input asp-for="Username" autocomplete="off" required maxlength="80">
+        <label asp-for="Password">Passcode</label>
+        <input asp-for="Password" type="password" autocomplete="off" required maxlength="128">
+        <div asp-validation-summary="All" class="error"></div>
+        <button type="submit">Sign in</button>
+    </form>
+    <h2>Try a Demo account</h2>
+    @foreach (var profile in Model.Shortcuts)
+    {
+        <form method="post">
+            <input type="hidden" name="Username" value="@profile.Username" />
+            <input type="hidden" name="Password" value="@profile.Passcode" />
+            <button type="submit" class="quiet demo-account">@profile.Name · @profile.Access</button>
+        </form>
+    }
+</section>
+<script>new BroadcastChannel("stockflow-login").postMessage(null);</script>

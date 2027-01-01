@@ -1,0 +1,46 @@
+<p>Count independently. Enter 0 for an absent item. Blank means uncounted.</p>
+@foreach (var group in Slip.Items.Where(x => x.CanReceive).GroupBy(r => r.ToId))
+{
+    <section class="group">
+        <label class="check"><input type="checkbox" @bind="included[group.Key]" /> Receive at @group.First().To</label>
+        @if (included[group.Key])
+        {
+            @foreach (var r in group)
+            {
+                <div class="line" @key="r.Id"><div><strong>@r.Code</strong> @r.Description<small>From @r.From</small></div>
+                <label>Count (@r.Unit)<input autocomplete="off" inputmode="decimal" @bind="counts[r.Id]" /></label></div>
+            }
+        }
+    </section>
+}
+<label>Received at (UTC+2)<input type="datetime-local" @bind="when" /></label>
+@if (error != "") { <p role="alert">@error</p> }
+<button @onclick="Confirm">Confirm receipt</button>
+@code {
+    [Parameter, EditorRequired] public SlipView Slip { get; set; } = default!;
+    [Parameter] public EventCallback<Pending> Submit { get; set; }
+    private DateTime when = DateTime.UtcNow.AddHours(2);
+    private string error = "";
+    private readonly Dictionary<Guid,bool> included = [];
+    private readonly Dictionary<Guid,string> counts = [];
+    protected override void OnInitialized()
+    {
+        foreach (var row in Slip.Items.Where(r => r.CanReceive))
+        {
+            included[row.ToId] = true;
+            counts[row.Id] = "";
+        }
+    }
+    private async Task Confirm()
+    {
+        try
+        {
+            var groups = included.Where(x => x.Value).Select(x => x.Key).ToArray();
+            var rows = Slip.Items.Where(r => groups.Contains(r.ToId)).Select(r => new CountInput(r.Id,Bridge.Parse(counts[r.Id]))).ToArray();
+            if (rows.Length == 0 || rows.Any(r => r.Quantity == null)) throw new StockProblem("Count every item in the selected groups.");
+            var command = new ReceiveInput(Guid.NewGuid(),Bridge.PaperTime(when),groups,rows);
+            await Submit.InvokeAsync(new Pending("receive",command.RequestId,$"/slips/{Slip.Id}/receive",command));
+        }
+        catch (StockProblem e) { error = e.Message; }
+    }
+}

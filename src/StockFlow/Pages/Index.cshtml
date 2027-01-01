@@ -1,0 +1,18 @@
+@page
+@model IndexModel
+@inject Microsoft.AspNetCore.Antiforgery.IAntiforgery Anti
+@{
+    ViewData["Title"] = "Slip desk";
+    var login = User.FindFirst("login")!.Value;
+}
+<div id="desk" data-login="@login" data-csrf="@Anti.GetAndStoreTokens(HttpContext).RequestToken">
+    <component type="typeof(Desk)" render-mode="Server" param-Login="login" />
+</div>
+<div id="components-reconnect-modal" class="components-reconnect-hide">
+    <p>Connection interrupted. Any save in progress is unconfirmed. Check history after reconnecting.</p>
+    <button onclick="location.reload()">Reload and discard draft</button>
+</div>
+@section Scripts {
+    <script src="~/bridge.js" asp-append-version="true"></script>
+    <script src="_framework/blazor.server.js"></script>
+}

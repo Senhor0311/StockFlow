@@ -1,0 +1,22 @@
+<div class="fields">
+    <label>Reason<input @bind="reason" /></label><label>Resolution<input @bind="outcome" /></label>
+    <label>Recount (optional)<input inputmode="decimal" @bind="amount" /></label>
+    <label>Recount evidence<input @bind="paper" /></label>
+</div>
+<p role="alert">@error</p>
+<button @onclick="Save">Save review</button>
+@code {
+    [Parameter] public Guid SlipId { get; set; }
+    [Parameter] public Guid ItemId { get; set; }
+    [Parameter] public EventCallback<Pending> Submit { get; set; }
+    private string reason = "", outcome = "", amount = "", paper = "", error = "";
+    private async Task Save()
+    {
+        try
+        {
+            var cmd = new ReviewInput(Guid.NewGuid(),ItemId,reason,outcome,Bridge.Parse(amount),paper);
+            await Submit.InvokeAsync(new Pending("review",cmd.RequestId,$"/slips/{SlipId}/review",cmd));
+        }
+        catch (StockProblem e) { error = e.Message; }
+    }
+}

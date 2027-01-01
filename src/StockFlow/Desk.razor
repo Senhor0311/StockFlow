@@ -1,0 +1,171 @@
+@inject IJSRuntime JS
+@if (role == null)
+{
+    <p>Opening your desk…</p>
+}
+@if (!string.IsNullOrEmpty(message)) { <p role="status" class="notice">@message</p> }
+@if (pending != null && !saving)
+{
+    <button @onclick="Retry">Check server and retry identical request</button>
+}
+@if (role != null)
+{
+<fieldset disabled="@(saving || pending != null || loading)">
+    <nav>
+        @foreach (var name in Tabs())
+        {
+            <button class="@(tab == name ? "active" : "")" @onclick="() => Go(name)">@name</button>
+        }
+    </nav>
+    @if (tab == "Administration")
+    {
+        <Administration Api="api" />
+    }
+    else if (tab == "Send stock")
+    {
+        <SendPanel Api="api" Places="places" Submit="Save" />
+    }
+    else
+    {
+        <div class="row"><h1>@tab</h1><button class="quiet" @onclick="Refresh">Refresh</button></div>
+        <section class="panel filters">
+            <label>Find a slip<input @bind="term" @bind:event="oninput" placeholder="Slip number, code, person or place" type="search" /></label>
+            <label>Sent on (UTC+2)<input type="date" @bind="day" /></label>
+            @if (tab == "History")
+            {
+                <label>Status<select @bind="status"><option value="">All</option>
+                    @foreach (var state in new[]{"Awaiting receipt","Partly received","Received","Count differs","Historical"})
+                    { <option>@state</option> }
+                </select></label>
+            }
+        </section>
+        @if (!Filtered().Any() && !Old().Any()) { <p class="empty">No slips here. Refresh after another person signs.</p> }
+        @foreach (var slip in Filtered())
+        {
+            <article class="panel" @key="slip.Id">
+                <button class="summary" aria-expanded="@(open == slip.Id)" @onclick="() => Toggle(slip)">
+                    <span><strong>@slip.Number</strong> @if (slip.LegacyLine != null) { <small>Earlier line @slip.LegacyLine</small> }
+                    <small>@slip.Sender · @Bridge.Time(slip.SentUtc) UTC+2</small>
+                    @string.Join(" / ", slip.Items.Select(r => r.From + " → " + r.To).Distinct())</span>
+                    <span><b class="badge">@slip.Status</b>
+                    @if (slip.Differs) { <small class="warn">Difference reported</small> }
+                    @if (slip.Items.Count(r => r.CanReview && r.Decisions.Length == 0) is > 0 and var awaiting)
+                    { <small>@awaiting awaiting review</small> }
+                    <small>@(open == slip.Id ? "Close" : "Open slip")</small></span>
+                </button>
+                @if (slip.Items.Any(r => r.Receipt == null))
+                { <p>Outstanding · @string.Join(", ",slip.Items.Where(r => r.Receipt == null).Select(r => r.To).Distinct())</p> }
+                @if (open == slip.Id)
+                {
+                    @if (tab == "Receive stock")
+                    { <ReceiptPanel @key="slip" Slip="slip" Submit="Save" /> }
+                    else
+                    { <Evidence @key="slip" Slip="slip" Submit="Save" /> }
+                }
+            </article>
+        }
+        @foreach (var e in Old())
+        {
+            <details class="panel"><summary>Historical #@e.Id · @e.Kind · @e.Code · @e.From → @e.To · Receiver unknown</summary>
+                <p>@e.Quantity @e.Unit · @e.Mover · @Bridge.Time(e.EffectiveUtc) UTC+2</p>
+                <p>Captured by @e.CapturedBy at @Bridge.Time(e.CapturedUtc) UTC+2 · @e.EvidenceIssue @e.Reason</p>
+                @foreach (var paper in e.Papers) { <p>@paper.Kind @paper.Reference line @paper.Line @paper.Issue</p> }
+                @if (e.CorrectsId != null) { <p>Corrects #@e.CorrectsId</p> }
+            </details>
+        }
+    }
+</fieldset>
+}
+@code {
+    [Parameter] public string Login { get; set; } = "";
+    private Bridge api = default!;
+    private string? role;
+    private string tab = "", message = "", term = "", status = "";
+    private DateTime? day;
+    private PlaceView[] places = [];
+    private SlipView[] slips = [];
+    private HistoricalEntry[] archive = [];
+    private Guid? open;
+    private Pending? pending;
+    private bool saving, loading;
+
+    protected override async Task OnAfterRenderAsync(bool first)
+    {
+        if (!first) return;
+        api = new Bridge(JS, Login);
+        try
+        {
+            role = (await api.Call<LoginView>("/session")).Role;
+            await Go(Tabs()[0]);
+        }
+        catch (StockProblem e) { message = e.Message + " Reload to reconnect."; }
+        StateHasChanged();
+    }
+
+    private string[] Tabs() => role switch {
+        "Director" => ["Administration","History"],
+        "Manager" => ["Send stock","Receive stock","Review differences","History"],
+        _ => ["Receive stock","Send stock","History"]
+    };
+    private async Task Go(string next)
+    {
+        if (pending != null) return;
+        tab = next;
+        message = term = status = "";
+        day = null;
+        await Refresh();
+    }
+    private async Task Refresh()
+    {
+        loading = true;
+        open = null;
+        try
+        {
+            places = await api.Call<PlaceView[]>("/locations");
+            slips = await api.Call<SlipView[]>("/slips");
+            archive = tab == "History" ? await api.Call<HistoricalEntry[]>("/archive") : [];
+        }
+        catch (StockProblem e) { message = e.Message; }
+        finally { loading = false; }
+    }
+    private void Toggle(SlipView slip) => open = open == slip.Id ? null : slip.Id;
+    private bool Matches(DateTime when, string text) => (day == null || when.AddHours(2).Date == day.Value.Date) &&
+        text.Contains(term.Trim(), StringComparison.OrdinalIgnoreCase);
+    private IEnumerable<SlipView> Filtered() => slips.Where(s =>
+        (tab != "Receive stock" || s.Items.Any(r => r.CanReceive)) &&
+        (tab != "Review differences" || s.Items.Any(r => r.CanReview)) &&
+        (status == "" || s.Status == status) &&
+        Matches(s.SentUtc, $"{s.Number} {s.Sender} " + string.Join(" ",s.Items.Select(r =>
+            $"{r.From} {r.To} {r.Code} {r.Description} {r.Receipt?.Receiver} {r.Receipt?.LegacyReference} " +
+            string.Join(" ",r.Decisions.Select(d => d.Manager))))));
+    private IEnumerable<HistoricalEntry> Old() => archive.Where(e => (status == "" || status == "Historical") &&
+        Matches(e.EffectiveUtc,$"{e.Code} {e.From} {e.To} {e.Mover} {e.CapturedBy} " + string.Join(" ",e.Papers.Select(p => p.Reference))));
+    private async Task Save(Pending request)
+    {
+        if (pending != null || saving) return;
+        pending = request;
+        await Commit(false);
+    }
+    private Task Retry() => Commit(true);
+    private async Task Commit(bool check)
+    {
+        if (pending is not { } command || saving) return;
+        saving = true;
+        message = check ? "Checking server…" : "Saving…";
+        try
+        {
+            var result = check ? (await api.Call<Lookup>($"/requests/{command.Action}/{command.Request}")).Result : null;
+            result ??= await api.Call<Posted>(command.Path, command.Data);
+            pending = null;
+            await Go("History");
+            open = result.SlipId;
+            message = $"Saved · {result.Status}. " + message;
+        }
+        catch (StockProblem ex)
+        {
+            message = ex.Message;
+            if (ex.Status < 500) pending = null;
+        }
+        finally { saving = false; }
+    }
+}

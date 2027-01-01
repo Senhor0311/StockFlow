@@ -1,0 +1,97 @@
+<fieldset disabled="@busy">
+    <h2>Add a stock item</h2>
+    <div class="fields">
+        <label>Product code<input @bind="code" maxlength="100" autocomplete="off" /></label>
+        <label>Description<input @bind="description" maxlength="300" autocomplete="off" /></label>
+        <label>Verified unit (optional)<input @bind="unit" maxlength="50" placeholder="Leave blank if unsure" /></label>
+    </div>
+    <button @onclick="Add">Add item</button>
+    <h2>Manage stock items</h2>
+    <p>Removing an item hides it from new slips and counts. Previous records stay available.</p>
+    <div class="fields">
+        <label>Find by code or description
+            <input type="search" @bind="term" @bind:event="oninput" @bind:after="Search" maxlength="300" />
+        </label>
+        <label>Show products
+            <select @bind="filter" @bind:after="Search">
+                <option value="active">Active</option>
+                <option value="removed">Removed</option>
+            </select>
+        </label>
+    </div>
+    @if (message.Length > 0) { <p role="status" class="notice">@message</p> }
+    @if (searching) { <p>Searching…</p> }
+    else if (items.Length == 0) { <p>No matching items.</p> }
+    else if (items.Length == 40) { <p>Showing the first 40 matches. Narrow your search to find more.</p> }
+    @foreach (var item in items)
+    {
+        <div class="row product-row" @key="item">
+            <div><strong>@item.Code</strong> @item.Description <small>@item.Unit</small></div>
+            @if (removed)
+            {
+                <button class="quiet" @onclick="() => Change(item, false)">Restore item</button>
+            }
+            else
+            {
+                <details><summary>Remove item</summary>
+                    <button class="remove" @onclick="() => Change(item, true)">Confirm removal of @item.Code</button>
+                </details>
+            }
+        </div>
+    }
+</fieldset>
+@code {
+    [Parameter, EditorRequired] public Bridge Api { get; set; } = default!;
+    private string code = "", description = "", unit = "", term = "", message = "";
+    private bool busy, searching;
+    private string filter = "active";
+    private bool removed => filter == "removed";
+    private int version;
+    private Item[] items = [];
+
+    protected override Task OnInitializedAsync() => Search();
+
+    private async Task Search()
+    {
+        int request = ++version;
+        searching = true;
+        items = [];
+        message = "";
+        try
+        {
+            await Task.Delay(120);
+            if (request != version) return;
+            var endpoint = removed ? "/items/removed" : "/items";
+            var found = await Api.Call<Item[]>(endpoint + "?q=" + Uri.EscapeDataString(term));
+            if (request == version) items = found;
+        }
+        catch (StockProblem ex) { if (request == version) message = ex.Message; }
+        finally { if (request == version) searching = false; }
+    }
+
+    private Task Add() => Save("/items", new NewItem(code, description, unit), "Added");
+    private Task Change(Item item, bool remove) => remove
+        ? Save("/items/remove", new ProductKey(item.Code), "Removed")
+        : Save("/items/restore", new ProductKey(item.Code), "Restored");
+
+    private async Task Save(string route, object input, string action)
+    {
+        if (busy) return;
+        busy = true;
+        message = "Saving…";
+        try
+        {
+            var saved = await Api.Call<Item>(route, input);
+            if (input is NewItem)
+            {
+                code = description = unit = "";
+                filter = "active";
+                term = saved.Code;
+            }
+            await Search();
+            message = $"{action} {saved.Code}. " + message;
+        }
+        catch (StockProblem ex) { message = ex.Message; }
+        finally { busy = false; }
+    }
+}

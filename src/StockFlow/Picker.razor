@@ -1,0 +1,40 @@
+<div class="picker">
+    <label>Find a product
+        <input type="search" autocomplete="off" placeholder="Code or description" value="@term" @oninput="Search" maxlength="300" />
+    </label>
+    @if (issue != null) { <p role="alert">@issue</p> }
+    @foreach (var item in hits)
+    {
+        <button class="hit" @onclick="() => Choose(item)"><b>@item.Code</b> @item.Description <small>@item.Unit</small></button>
+    }
+</div>
+@code {
+    [Parameter, EditorRequired] public Bridge Api { get; set; } = default!;
+    [Parameter] public EventCallback<Item> Selected { get; set; }
+    private string term = "";
+    private string? issue;
+    private Item[] hits = [];
+    private async Task Search(ChangeEventArgs e)
+    {
+        var input = term = e.Value?.ToString() ?? "";
+        hits = [];
+        issue = null;
+        if (input.Trim().Length == 0) return;
+        await Task.Delay(130);
+        if (term != input) return;
+        try
+        {
+            var found = await Api.Call<Item[]>("/items?q=" + Uri.EscapeDataString(input));
+            if (term != input) return;
+            hits = found;
+            if (hits.Length == 0) issue = "No matching product.";
+        }
+        catch (StockProblem e1) { issue = e1.Message; }
+    }
+    private async Task Choose(Item item)
+    {
+        hits = [];
+        term = "";
+        await Selected.InvokeAsync(item);
+    }
+}

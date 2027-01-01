@@ -1,0 +1,223 @@
+@using static StockFlow.Bridge
+<h1>Administration</h1>
+@if (note.Length > 0) { <p class="notice" role="status">@note</p> }
+<fieldset disabled="@busy">
+<details class="panel">
+    <summary>Named users</summary>
+    <div class="row">
+        <button class="quiet" @onclick="() => Select(null)">New user</button>
+        @foreach (var person in users)
+        {
+            <button class="quiet" @onclick="() => Select(person)">@person.Username @(person.Disabled ? "(disabled)" : "")</button>
+        }
+    </div>
+    <div class="fields">
+        <label>Name<input @bind="name" disabled="@(selected != null)" /></label>
+        <label>Role<select @bind="role"><option>Staff</option><option>Manager</option></select></label>
+        <label>Passcode (blank generates one)<input type="password" autocomplete="new-password" @bind="pass" /></label>
+    </div>
+    <div class="fields">
+        @foreach (var p in Active()) { <label class="check"><input type="checkbox" @bind="rights[p.Id]" /> @Place(p)</label> }
+    </div>
+    <button @onclick="() => Run(Assign)">@(selected == null ? "Create account" : "Save assignments")</button>
+    @if (selected != null)
+    {
+        <button @onclick="() => Run(Reset)">Reset passcode</button>
+        <button @onclick="() => Run(Access)">@(selected.Disabled ? "Enable" : "Disable")</button>
+    }
+</details>
+<details class="panel">
+    <summary>Locations</summary>
+    <p>Removing a location keeps its history. Finish all pending slips first.</p>
+    <div class="fields"><label>Type<select @bind="kind">@foreach (var k in Enum.GetValues<LocationKind>()) { <option>@k</option> }</select></label>
+        <label>New label<input @bind="label" /></label></div>
+    <button @onclick="() => Run(AddPlace)">Add location</button>
+    @foreach (var p in places)
+    {
+        <div class="row" @key="p"><b>@Place(p)</b>
+        @if (p.Retired)
+        {
+            <span>Removed</span>
+            <details><summary>Restore location</summary>
+                <p>Existing assignments will apply again. Check them under Named users.</p>
+                <button @onclick="() => Run(() => Restore(p))">Confirm restore</button>
+            </details>
+        }
+        else
+        {
+            <label>Label<input @bind="names[p.Id]" /></label>
+            <button class="quiet" @onclick="() => Run(() => Rename(p))">Rename</button>
+            <details><summary>Remove location</summary>
+                <button class="remove" @onclick="() => Run(() => Retire(p))">Confirm removal of @Place(p)</button>
+            </details>
+        }</div>
+    }
+</details>
+<details class="panel">
+    <summary>Product catalogue</summary>
+    <details>
+    <summary>Import sample catalogue</summary>
+    <p>Preview Code and Description from Samples/catalogue.csv. Invalid or conflicting codes stay out.</p>
+    <button @onclick="() => Run(Preview)">Preview sample</button>
+    @if (preview != null)
+    {
+        <p>@Totals(preview)</p>
+        <button @onclick="() => Run(Publish)">Import valid products</button>
+    }
+    </details>
+    <ProductAdmin @key="catalogueVersion" Api="Api" />
+</details>
+<details class="panel">
+    <summary>Initial load</summary>
+    <p>Record a dated count from paper. Omitted stock stays unknown.</p>
+    <div class="fields"><label>Count date<input type="date" @bind="date" /></label><label>Paper reference<input @bind="reference" /></label></div>
+    <Picker Api="Api" Selected="AddCount" />
+    <details><summary>Paste count CSV</summary>
+        <textarea @bind="csv" placeholder="Code,Location,Quantity"></textarea>
+        <button @onclick="() => Run(ReadCsv)">Preview rows</button>
+    </details>
+    @foreach (var x in counts)
+    {
+        <div class="line" @key="x"><label>@x.Code<select @bind="x.Location"><option value="@Guid.Empty">Choose</option>
+            @foreach (var p in Active()) { <option value="@p.Id">@Place(p)</option> }</select></label>
+            <label>Count<input inputmode="decimal" @bind="x.Amount" /></label>
+            <label>Paper unit<input @bind="x.Unit" readonly="@x.Verified" /></label>
+            <button class="quiet" @onclick="() => counts.Remove(x)">Remove</button></div>
+    }
+    <button @onclick="() => Run(Load)">Save initial load</button>
+    @foreach (var batch in batches)
+    {
+        <details><summary>@batch.CountDate · @batch.Reference</summary>
+            @foreach (var x in batch.Lines) { <p>@x.Code · @x.Location · @x.Quantity @x.Unit</p> }
+        </details>
+    }
+</details>
+</fieldset>
+@code {
+    [Parameter, EditorRequired] public Bridge Api { get; set; } = default!;
+    private bool busy;
+    private int catalogueVersion;
+    private string note = "", name = "", pass = "", label = "", reference = "", csv = "";
+    private DateOnly date = DateOnly.FromDateTime(DateTime.UtcNow.AddHours(2));
+    private StaffRole role = StaffRole.Staff;
+    private LocationKind kind;
+    private PersonView? selected;
+    private PlaceView[] places = [];
+    private PersonView[] users = [];
+    private InitialLoadView[] batches = [];
+    private CatalogueResult? preview;
+    private readonly Dictionary<Guid,string> names = [];
+    private readonly Dictionary<Guid,bool> rights = [];
+    private sealed class CountDraft(string code,string unit)
+    {
+        public string Code = code, Unit = unit, Amount = "";
+        public bool Verified = unit.Length > 0;
+        public Guid Location;
+    }
+    private readonly List<CountDraft> counts = [];
+    private IEnumerable<PlaceView> Active() => places.Where(p => !p.Retired);
+    protected override Task OnInitializedAsync() => Run(Reload);
+    private async Task Run(Func<Task> action)
+    {
+        if (busy) return;
+        busy = true;
+        note = "";
+        try { await action(); }
+        catch (StockProblem e) { note = e.Message; }
+        finally { busy = false; }
+    }
+    private async Task Reload()
+    {
+        users = await Api.Call<PersonView[]>("/users");
+        batches = await Api.Call<InitialLoadView[]>("/initial-loads");
+        places = await Api.Call<PlaceView[]>("/locations");
+        foreach (var p in places) names[p.Id] = p.Label;
+        Select(null);
+    }
+    private void Select(PersonView? person)
+    {
+        selected = person;
+        pass = "";
+        name = person?.Name ?? "";
+        role = person?.Role ?? StaffRole.Staff;
+        foreach (var p in places) rights[p.Id] = person?.Locations.Contains(p.Id) == true && !p.Retired;
+    }
+    private async Task Assign()
+    {
+        var ids = rights.Where(k => k.Value).Select(k => k.Key).ToArray();
+        if (selected == null) Issued(await Api.Call<PersonIssued>("/users",new PersonInput(name,role,ids,pass)));
+        else
+        {
+            await Api.Call<PersonView>($"/users/{selected.Id}/assign",new AssignmentInput(role,ids));
+            note = "Assignments saved.";
+        }
+        await Reload();
+    }
+    private void Issued(PersonIssued data) => note = $"Saved {data.Person.Username}. " +
+        (data.GeneratedPasscode == null ? "" : $"Give this passcode privately now — {data.GeneratedPasscode}");
+    private async Task Reset()
+    {
+        Issued(await Api.Call<PersonIssued>($"/users/{selected!.Id}/passcode",new PasscodeInput(pass)));
+        await Reload();
+    }
+    private async Task Access()
+    {
+        await Api.Call<PersonView>($"/users/{selected!.Id}/access",new AccessInput(!selected.Disabled));
+        note = "Access changed.";
+        await Reload();
+    }
+    private async Task AddPlace()
+    {
+        await Api.Call<Guid>("/locations",new PlaceInput(kind,label));
+        label = "";
+        await Reload();
+        note = "Location added.";
+    }
+    private async Task Rename(PlaceView p)
+    {
+        await Api.Call<Guid>($"/locations/{p.Id}/rename",new LabelInput(names[p.Id]));
+        await Reload();
+        note = "Location renamed.";
+    }
+    private async Task Retire(PlaceView p)
+    {
+        await Api.Call<Guid>($"/locations/{p.Id}/retire",new {});
+        await Reload();
+        note = "Location removed. History retained.";
+    }
+    private async Task Restore(PlaceView p)
+    {
+        await Api.Call<Guid>($"/locations/{p.Id}/restore",new {});
+        await Reload();
+        note = "Location restored. Check current assignments.";
+    }
+    private static string Totals(CatalogueResult r) => $"{r.Added} added, {r.Updated} updated, {r.Unchanged} unchanged, {r.Rejected} rejected ({r.MissingOrInvalid} invalid, {r.Conflicts} conflicts).";
+    private async Task Preview()
+    {
+        preview = null;
+        preview = await Api.Call<CatalogueResult>("/catalogue/preview",new {});
+    }
+    private async Task Publish()
+    {
+        var result = await Api.Call<CatalogueResult>("/catalogue/import",new Approval(preview!.Token));
+        preview = null;
+        catalogueVersion++;
+        note = Totals(result);
+    }
+    private void AddCount(Item item) => counts.Add(new(item.Code,item.Unit));
+    private async Task ReadCsv()
+    {
+        var lines = await Api.Call<InitialLineView[]>("/initial-loads/preview",new InitialCsvInput(csv,","));
+        counts.AddRange(lines.Select(x => new CountDraft(x.Code,x.Unit) { Location=x.LocationId, Amount=x.Quantity.ToString(CultureInfo.InvariantCulture) }));
+        csv = "";
+    }
+    private async Task Load()
+    {
+        var lines = counts.Select(x => new InitialLineInput(x.Code,x.Location,Parse(x.Amount),x.Verified ? null : x.Unit)).ToArray();
+        var result = await Api.Call<ImportResult>("/initial-loads",new InitialLoadInput(date,reference,lines));
+        note = result.AlreadySaved ? "Already recorded." : "Initial load saved.";
+        counts.Clear();
+        reference = "";
+        await Reload();
+    }
+}
